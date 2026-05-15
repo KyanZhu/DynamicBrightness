@@ -1,0 +1,27 @@
+backup/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# IDE / editor
+.vscode/
+.idea/
+*.code-workspace
+
+# Build outputs
+build/
+dist/
+*.spec
+*.log
+
+# Local helper scripts
+build.bat
+run.bat
+
+# Local release archives
+*.zip
+
+Thumbs.db
+.DS_Store

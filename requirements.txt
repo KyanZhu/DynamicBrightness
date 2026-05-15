@@ -1,0 +1,6 @@
+screen-brightness-control
+mss
+customtkinter
+Pillow
+packaging
+pystray

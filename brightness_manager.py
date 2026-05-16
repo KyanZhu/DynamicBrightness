@@ -1,10 +1,12 @@
 import time
 import threading
 import mss
-import screen_brightness_control as sbc
+
+from backends.windows import WindowsBrightnessBackend
+from core.brightness_logic import compute_next_brightness, compute_target_brightness
 
 class BrightnessManager:
-    def __init__(self, on_status_change=None):
+    def __init__(self, on_status_change=None, backend=None):
         """
         初始化亮度管理器
         :param on_status_change: 回调函数，用于通知 UI 更新状态 (screen_val, target_brightness, actual_brightness)
@@ -13,13 +15,18 @@ class BrightnessManager:
         self._stop_event = threading.Event()
         self.thread = None
         self._lock = threading.Lock()
+        self.backend = backend or WindowsBrightnessBackend()
         
         # 配置参数
         self.min_sys_brightness = 10   # 系统亮度下限 (0-100)
         self.max_sys_brightness = 100  # 系统亮度上限 (0-100)
         self.sensitivity = 0.5     # 灵敏度 (0.1 - 2.0)，影响平滑程度，越小越平滑
-        self.update_interval = 0.5 # 检测间隔 (秒)
+        self.update_interval = 0.7 # 检测间隔 (秒)
         self.threshold = 5         # 变化阈值，小于此变化不调整
+        self.low_power_mode = False
+        self.low_power_force_refresh_every = 10
+        self.force_refresh_on_app_switch = True
+        self.app_switch_check_interval = 0.15
         
         # 状态
         self.current_screen_val = 0
@@ -27,6 +34,8 @@ class BrightnessManager:
         self.actual_brightness = 0
         self.monitor_index = 1 # 默认主屏幕
         self.on_status_change = on_status_change
+        self._last_active_window_id = self.backend.get_active_window_id()
+        self._low_power_poll_count = 0
 
     def get_monitors(self):
         """
@@ -58,6 +67,8 @@ class BrightnessManager:
         if not self.running:
             self.running = True
             self._stop_event.clear()
+            self._last_active_window_id = self.backend.get_active_window_id()
+            self._low_power_poll_count = 0
             self.thread = threading.Thread(target=self._run_loop, daemon=True)
             self.thread.start()
 
@@ -75,8 +86,31 @@ class BrightnessManager:
             if min_b is not None: self.min_sys_brightness = int(min_b)
             if max_b is not None: self.max_sys_brightness = int(max_b)
             if sensitivity is not None: self.sensitivity = float(sensitivity)
-            if interval is not None: self.update_interval = float(interval)
+            if interval is not None: self.update_interval = max(0.2, float(interval))
             if threshold is not None: self.threshold = int(threshold)
+
+    def set_low_power_mode(self, enabled):
+        with self._lock:
+            self.low_power_mode = bool(enabled)
+            self._low_power_poll_count = 0
+
+    def _should_refresh_in_low_power_mode(self):
+        active_window_id = self.backend.get_active_window_id()
+
+        if active_window_id is not None:
+            if self._last_active_window_id is None:
+                self._last_active_window_id = active_window_id
+            elif active_window_id != self._last_active_window_id:
+                self._last_active_window_id = active_window_id
+                self._low_power_poll_count = 0
+                return "app_switch"
+
+        self._low_power_poll_count += 1
+        if self._low_power_poll_count >= self.low_power_force_refresh_every:
+            self._low_power_poll_count = 0
+            return "forced_poll"
+
+        return None
 
     def _get_screen_avg_brightness(self):
         try:
@@ -118,86 +152,103 @@ class BrightnessManager:
             return 128 # 出错时返回中间值
 
     def _get_system_brightness(self):
-        try:
-            # 获取所有显示器的亮度，取第一个
-            bs = sbc.get_brightness()
-            if isinstance(bs, list) and len(bs) > 0:
-                return bs[0]
-            elif isinstance(bs, (int, float)):
-                return bs
-            return 50
-        except:
-            return 50
+        return self.backend.get_brightness()
 
     def _set_system_brightness(self, val):
-        try:
-            # 限制范围
-            val = max(0, min(100, int(val)))
-            sbc.set_brightness(val)
-        except Exception as e:
-            print(f"Set brightness error: {e}")
+        self.backend.set_brightness(val)
+
+    def _wait_for_next_cycle(self, deadline):
+        if self.low_power_mode:
+            remaining = max(0, deadline - time.time())
+            if self._stop_event.wait(remaining):
+                return "stop"
+            return "tick"
+
+        while self.running:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return "timeout"
+
+            wait_slice = min(remaining, self.app_switch_check_interval)
+            if self._stop_event.wait(wait_slice):
+                return "stop"
+
+            if not self.force_refresh_on_app_switch:
+                continue
+
+            active_window_id = self.backend.get_active_window_id()
+            if active_window_id is None:
+                continue
+
+            if self._last_active_window_id is None:
+                self._last_active_window_id = active_window_id
+                continue
+
+            if active_window_id != self._last_active_window_id:
+                self._last_active_window_id = active_window_id
+                return "app_switch"
+
+        return "stop"
 
     def _run_loop(self):
+        refresh_reason = "initial"
+
         while self.running:
-            loop_start = time.time()
-            
-            # 1. 获取屏幕亮度 (0-255)
-            screen_val = self._get_screen_avg_brightness()
-            self.current_screen_val = screen_val
-            
-            # 2. 计算目标系统亮度
-            # 逻辑：屏幕越亮 (255), 系统亮度越低 (min_sys_brightness)
-            # 屏幕越暗 (0), 系统亮度越高 (max_sys_brightness)
-            norm_screen = screen_val / 255.0
-            
-            # 线性插值
-            target = self.max_sys_brightness - norm_screen * (self.max_sys_brightness - self.min_sys_brightness)
-            target = max(0, min(100, target)) # Clamp
-            self.target_brightness = target
+            if refresh_reason is not None:
+                loop_start = time.time()
 
-            # 3. 获取当前实际亮度
-            current_sys = self._get_system_brightness()
-            self.actual_brightness = current_sys
-            
-            # 4. 调整逻辑
-            diff = target - current_sys
-            
-            # 只有当差异超过阈值时才调整，或者正在调整中（这里简化为只看阈值）
-            if abs(diff) > self.threshold:
-                # 平滑移动
-                # 使用 sensitivity 作为步进比例
-                step_ratio = 0.2 * self.sensitivity 
-                # 限制 step_ratio 在合理范围内
-                step_ratio = max(0.01, min(1.0, step_ratio))
-                
-                step = diff * step_ratio
-                
-                # 保证最小步长为 1，避免浮点数死循环
-                if abs(step) < 1:
-                    step = 1 if diff > 0 else -1
-                
-                new_val = current_sys + step
-                
-                # 再次 Clamp
-                new_val = max(0, min(100, new_val))
-                
-                # 设置亮度
-                self._set_system_brightness(new_val)
-                self.actual_brightness = new_val
+                # 1. 获取屏幕亮度 (0-255)
+                screen_val = self._get_screen_avg_brightness()
+                self.current_screen_val = screen_val
 
-            # 5. 回调通知 UI
-            if self.on_status_change:
-                try:
-                    self.on_status_change(self.current_screen_val, self.target_brightness, self.actual_brightness)
-                except Exception as e:
-                    print(f"Callback error: {e}")
+                # 2. 计算目标系统亮度
+                # 逻辑：屏幕越亮 (255), 系统亮度越低 (min_sys_brightness)
+                # 屏幕越暗 (0), 系统亮度越高 (max_sys_brightness)
+                target = compute_target_brightness(
+                    screen_val,
+                    self.min_sys_brightness,
+                    self.max_sys_brightness,
+                )
+                self.target_brightness = target
+
+                # 3. 获取当前实际亮度
+                current_sys = self._get_system_brightness()
+                self.actual_brightness = current_sys
+
+                # 4. 调整逻辑
+                diff = target - current_sys
+
+                # 只有当差异超过阈值时才调整，或者正在调整中（这里简化为只看阈值）
+                if abs(diff) > self.threshold:
+                    new_val = compute_next_brightness(
+                        current_sys,
+                        target,
+                        self.threshold,
+                        self.sensitivity,
+                    )
+
+                    # 设置亮度
+                    self._set_system_brightness(new_val)
+                    self.actual_brightness = new_val
+
+                # 5. 回调通知 UI
+                if self.on_status_change:
+                    try:
+                        self.on_status_change(self.current_screen_val, self.target_brightness, self.actual_brightness)
+                    except Exception as e:
+                        print(f"Callback error: {e}")
+            else:
+                loop_start = time.time()
 
             # 6. 等待
-            elapsed = time.time() - loop_start
-            wait_time = max(0.1, self.update_interval - elapsed)
-            # 使用 wait 替代 sleep，这样 set() 时会立即返回 True，否则超时返回 False
-            if self._stop_event.wait(wait_time):
+            wait_result = self._wait_for_next_cycle(loop_start + self.update_interval)
+            if wait_result == "stop":
                 break
+
+            if self.low_power_mode:
+                refresh_reason = self._should_refresh_in_low_power_mode()
+            else:
+                refresh_reason = wait_result
 
 if __name__ == "__main__":
     # 简单测试

@@ -2,6 +2,7 @@ import json
 import os
 import sys
 import threading
+import webbrowser
 import customtkinter as ctk
 from PIL import Image
 import pystray
@@ -15,13 +16,14 @@ RESOURCE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
 CONFIG_FILE = os.path.join(APP_DIR, "config.json")
 ICON_ICO = os.path.join(RESOURCE_DIR, "assets", "app_icon.ico")
 ICON_PNG = os.path.join(RESOURCE_DIR, "assets", "tray_icon.png")
+SUPPORT_URL = "https://github.com/KyanZhu/DynamicBrightness#support"
 
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
 
         self.title("Dynamic Screen Brightness")
-        self.geometry("500x600")
+        self.geometry("500x620")
         self._set_window_icon()
         
         # 配置网格布局权重
@@ -43,9 +45,10 @@ class App(ctk.CTk):
             min_b=self.config.get("min_brightness", 10),
             max_b=self.config.get("max_brightness", 100),
             sensitivity=self.config.get("sensitivity", 0.5),
-            interval=self.config.get("update_interval", 0.5),
+            interval=self.config.get("update_interval", 0.7),
             threshold=self.config.get("threshold", 5)
         )
+        self.bm.set_low_power_mode(self.config.get("low_power_mode", False))
         
         self.create_widgets()
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
@@ -127,7 +130,8 @@ class App(ctk.CTk):
                 "sensitivity": float(self.sliders["Adjustment Speed (Sensitivity)"][0].get()),
                 "threshold": int(self.sliders["Change Threshold"][0].get()),
                 "update_interval": float(self.sliders["Update Interval (sec)"][0].get()),
-                "monitor_index": self.bm.monitor_index
+                "monitor_index": self.bm.monitor_index,
+                "low_power_mode": bool(self.low_power_var.get())
             }
             with open(CONFIG_FILE, "w") as f:
                 json.dump(config, f, indent=4)
@@ -196,7 +200,7 @@ class App(ctk.CTk):
         self.create_slider(self.settings_frame, 4, "Change Threshold", 0, 20, self.bm.threshold, self.update_params)
         
         # Update Interval
-        self.create_slider(self.settings_frame, 5, "Update Interval (sec)", 0.1, 2.0, self.bm.update_interval, self.update_params)
+        self.create_slider(self.settings_frame, 5, "Update Interval (sec)", 0.2, 2.0, self.bm.update_interval, self.update_params)
 
         # --- Monitor Selection ---
         self.monitors = self.bm.get_monitors() # [{"id": 1, "name": "Monitor 1..."}, ...]
@@ -217,12 +221,41 @@ class App(ctk.CTk):
         self.monitor_menu.set(current_monitor_name)
         self.monitor_menu.grid(row=6, column=1, padx=10, pady=10, sticky="ew")
 
+        self.low_power_row = ctk.CTkFrame(self.settings_frame, fg_color="transparent")
+        self.low_power_row.grid(row=7, column=0, columnspan=3, padx=10, pady=(5, 10), sticky="ew")
+        self.low_power_row.grid_columnconfigure(0, weight=1)
+        self.low_power_row.grid_columnconfigure(1, weight=0)
+
+        self.low_power_var = ctk.BooleanVar(value=self.bm.low_power_mode)
+        self.low_power_switch = ctk.CTkSwitch(
+            self.low_power_row,
+            text="Low Power Mode",
+            variable=self.low_power_var,
+            command=self.toggle_low_power_mode,
+        )
+        self.low_power_switch.grid(row=0, column=0, sticky="w")
+
+        self.support_link = ctk.CTkLabel(
+            self.low_power_row,
+            text="☕️ Buy me a coffee",
+            text_color=("DodgerBlue3", "DeepSkyBlue"),
+            cursor="hand2",
+        )
+        self.support_link.grid(row=0, column=1, padx=(10, 45), sticky="e")
+        self.support_link.bind("<Button-1>", lambda _event: self.open_support_link())
+
     def change_monitor(self, choice):
         # Find id from name
         for m in self.monitors:
             if m["name"] == choice:
                 self.bm.set_monitor(m["id"])
                 break
+
+    def toggle_low_power_mode(self):
+        self.bm.set_low_power_mode(self.low_power_var.get())
+
+    def open_support_link(self):
+        webbrowser.open(SUPPORT_URL)
 
     def create_slider(self, parent, row, text, min_val, max_val, default_val, command):
         label = ctk.CTkLabel(parent, text=text)

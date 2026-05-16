@@ -23,5 +23,8 @@ run.bat
 # Local release archives
 *.zip
 
+# Local planning notes
+开发计划.md
+
 Thumbs.db
 .DS_Store

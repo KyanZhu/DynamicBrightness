@@ -8,7 +8,7 @@ Bright screens reduce brightness. Dark screens raise it again. The goal is simpl
 
 ## Screenshot
 
-![Dynamic Brightness screenshot](screenshot.png)
+<img src="screenshot.png" alt="Dynamic Brightness screenshot" width="400" />
 
 ## Features
 

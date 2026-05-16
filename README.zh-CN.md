@@ -8,7 +8,7 @@ Dynamic Brightness 是一个根据当前屏幕内容自动调节显示器亮度�
 
 ## 截图
 
-![Dynamic Brightness screenshot](screenshot.png)
+<img src="screenshot.png" alt="Dynamic Brightness screenshot" width="400" />
 
 ## 功能特性
 

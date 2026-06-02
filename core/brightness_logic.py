@@ -8,6 +8,10 @@ def compute_target_brightness(screen_val, min_brightness, max_brightness):
     return clamp(target, 0, 100)
 
 
+def apply_learned_preference(base_target, learned_offset):
+    return clamp(base_target + learned_offset, 0, 100)
+
+
 def compute_next_brightness(current_brightness, target_brightness, threshold, sensitivity):
     diff = target_brightness - current_brightness
     if abs(diff) <= threshold:

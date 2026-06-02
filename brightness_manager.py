@@ -1,12 +1,13 @@
 import time
 import threading
 import mss
+from datetime import datetime
 
 from backends.windows import WindowsBrightnessBackend
 from core.brightness_logic import compute_next_brightness, compute_target_brightness
 
 class BrightnessManager:
-    def __init__(self, on_status_change=None, backend=None):
+    def __init__(self, on_status_change=None, backend=None, preference_learner=None):
         """
         初始化亮度管理器
         :param on_status_change: 回调函数，用于通知 UI 更新状态 (screen_val, target_brightness, actual_brightness)
@@ -16,6 +17,7 @@ class BrightnessManager:
         self.thread = None
         self._lock = threading.Lock()
         self.backend = backend or WindowsBrightnessBackend()
+        self.preference_learner = preference_learner
         
         # 配置参数
         self.min_sys_brightness = 10   # 系统亮度下限 (0-100)
@@ -24,7 +26,7 @@ class BrightnessManager:
         self.update_interval = 0.7 # 检测间隔 (秒)
         self.threshold = 5         # 变化阈值，小于此变化不调整
         self.low_power_mode = False
-        self.low_power_force_refresh_every = 10
+        self.low_power_force_refresh_every = 3
         self.force_refresh_on_app_switch = True
         self.app_switch_check_interval = 0.15
         
@@ -32,6 +34,10 @@ class BrightnessManager:
         self.current_screen_val = 0
         self.target_brightness = 0
         self.actual_brightness = 0
+        self.preference_learning_enabled = False
+        self.learned_preference_offset = 0
+        self.learned_preference_confidence = 0
+        self.preference_sample_count = 0
         self.monitor_index = 1 # 默认主屏幕
         self.on_status_change = on_status_change
         self._last_active_window_id = self.backend.get_active_window_id()
@@ -93,6 +99,60 @@ class BrightnessManager:
         with self._lock:
             self.low_power_mode = bool(enabled)
             self._low_power_poll_count = 0
+
+    def set_preference_learning_enabled(self, enabled):
+        with self._lock:
+            self.preference_learning_enabled = bool(enabled)
+            if not self.preference_learning_enabled:
+                self.learned_preference_offset = 0
+                self.learned_preference_confidence = 0
+
+    def get_base_target_brightness(self, screen_val=None):
+        screen_val = self.current_screen_val if screen_val is None else screen_val
+        return compute_target_brightness(
+            screen_val,
+            self.min_sys_brightness,
+            self.max_sys_brightness,
+        )
+
+    def _compute_target_brightness(self, timestamp, screen_val):
+        base_target = self.get_base_target_brightness(screen_val)
+
+        if not self.preference_learning_enabled or not self.preference_learner:
+            self.learned_preference_offset = 0
+            self.learned_preference_confidence = 0
+            self.preference_sample_count = (
+                self.preference_learner.sample_count() if self.preference_learner else 0
+            )
+            return base_target
+
+        adjustment = self.preference_learner.get_adjustment(
+            timestamp,
+            screen_val,
+            base_target,
+            self.monitor_index,
+        )
+        self.learned_preference_offset = adjustment.offset
+        self.learned_preference_confidence = adjustment.confidence
+        self.preference_sample_count = adjustment.sample_count
+        return adjustment.target_brightness
+
+    def record_preference_sample(self, preferred_brightness, timestamp=None, base_target=None, sample_type="preference"):
+        if not self.preference_learning_enabled or not self.preference_learner:
+            return
+
+        timestamp = timestamp or datetime.now()
+        base_target = self.get_base_target_brightness() if base_target is None else base_target
+        self.preference_learner.record_sample(
+            timestamp,
+            self.current_screen_val,
+            base_target,
+            preferred_brightness,
+            self.monitor_index,
+            sample_type,
+        )
+        self.preference_learner.save()
+        self.preference_sample_count = self.preference_learner.sample_count()
 
     def _should_refresh_in_low_power_mode(self):
         active_window_id = self.backend.get_active_window_id()
@@ -204,11 +264,7 @@ class BrightnessManager:
                 # 2. 计算目标系统亮度
                 # 逻辑：屏幕越亮 (255), 系统亮度越低 (min_sys_brightness)
                 # 屏幕越暗 (0), 系统亮度越高 (max_sys_brightness)
-                target = compute_target_brightness(
-                    screen_val,
-                    self.min_sys_brightness,
-                    self.max_sys_brightness,
-                )
+                target = self._compute_target_brightness(datetime.now(), screen_val)
                 self.target_brightness = target
 
                 # 3. 获取当前实际亮度

@@ -3,27 +3,36 @@ import os
 import sys
 import threading
 import webbrowser
+from tkinter import messagebox
 import customtkinter as ctk
 from PIL import Image
 import pystray
 from brightness_manager import BrightnessManager
+from core.brightness_logic import compute_target_brightness
+from core.preference_learning import PreferenceLearner
+from core.update_checker import check_for_update, download_update
 
 ctk.set_appearance_mode("System")  # Modes: "System" (standard), "Dark", "Light"
 ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark-blue"
 
+APP_VERSION = "1.1.0"
+
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 RESOURCE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
 CONFIG_FILE = os.path.join(APP_DIR, "config.json")
+PREFERENCE_PROFILE_FILE = os.path.join(APP_DIR, "brightness_profile.json")
 ICON_ICO = os.path.join(RESOURCE_DIR, "assets", "app_icon.ico")
 ICON_PNG = os.path.join(RESOURCE_DIR, "assets", "tray_icon.png")
 SUPPORT_URL = "https://github.com/KyanZhu/DynamicBrightness#support"
+RELEASES_URL = "https://github.com/KyanZhu/DynamicBrightness/releases"
 
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
 
         self.title("Dynamic Screen Brightness")
-        self.geometry("500x620")
+        self.geometry("500x700")
+        self.minsize(500, 700)
         self._set_window_icon()
         
         # 配置网格布局权重
@@ -34,9 +43,15 @@ class App(ctk.CTk):
 
         # 加载配置
         self.config = self.load_config()
+        self._last_learning_slider_values = None
 
         # 初始化管理器
-        self.bm = BrightnessManager(on_status_change=self.on_bm_update)
+        self.preference_learner = PreferenceLearner(storage_path=PREFERENCE_PROFILE_FILE)
+        self.preference_learner.load()
+        self.bm = BrightnessManager(
+            on_status_change=self.on_bm_update,
+            preference_learner=self.preference_learner,
+        )
         # 设置初始显示器
         self.bm.monitor_index = self.config.get("monitor_index", 1)
         
@@ -49,10 +64,13 @@ class App(ctk.CTk):
             threshold=self.config.get("threshold", 5)
         )
         self.bm.set_low_power_mode(self.config.get("low_power_mode", False))
+        self.bm.set_preference_learning_enabled(self.config.get("preference_learning", False))
         
         self.create_widgets()
+        self._remember_learning_slider_values()
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
         self.tray_icon = None
+        self.after(1500, lambda: self.check_for_updates(silent=True))
 
     def _set_window_icon(self):
         if os.path.exists(ICON_ICO):
@@ -131,7 +149,8 @@ class App(ctk.CTk):
                 "threshold": int(self.sliders["Change Threshold"][0].get()),
                 "update_interval": float(self.sliders["Update Interval (sec)"][0].get()),
                 "monitor_index": self.bm.monitor_index,
-                "low_power_mode": bool(self.low_power_var.get())
+                "low_power_mode": bool(self.low_power_var.get()),
+                "preference_learning": bool(self.preference_learning_var.get())
             }
             with open(CONFIG_FILE, "w") as f:
                 json.dump(config, f, indent=4)
@@ -149,6 +168,14 @@ class App(ctk.CTk):
         self.switch_var = ctk.BooleanVar(value=False)
         self.switch = ctk.CTkSwitch(self.header_frame, text="Enable", variable=self.switch_var, command=self.toggle_active)
         self.switch.pack(side="right", padx=20, pady=10)
+
+        self.update_button = ctk.CTkButton(
+            self.header_frame,
+            text="Updates",
+            width=74,
+            command=lambda: self.check_for_updates(silent=False),
+        )
+        self.update_button.pack(side="right", padx=(0, 8), pady=10)
 
         # --- 状态显示 ---
         self.status_frame = ctk.CTkFrame(self)
@@ -222,7 +249,7 @@ class App(ctk.CTk):
         self.monitor_menu.grid(row=6, column=1, padx=10, pady=10, sticky="ew")
 
         self.low_power_row = ctk.CTkFrame(self.settings_frame, fg_color="transparent")
-        self.low_power_row.grid(row=7, column=0, columnspan=3, padx=10, pady=(5, 10), sticky="ew")
+        self.low_power_row.grid(row=8, column=0, columnspan=3, padx=10, pady=(0, 10), sticky="ew")
         self.low_power_row.grid_columnconfigure(0, weight=1)
         self.low_power_row.grid_columnconfigure(1, weight=0)
 
@@ -244,6 +271,36 @@ class App(ctk.CTk):
         self.support_link.grid(row=0, column=1, padx=(10, 45), sticky="e")
         self.support_link.bind("<Button-1>", lambda _event: self.open_support_link())
 
+        self.learning_row = ctk.CTkFrame(self.settings_frame, fg_color="transparent")
+        self.learning_row.grid(row=7, column=0, columnspan=3, padx=10, pady=(5, 4), sticky="ew")
+        self.learning_row.grid_columnconfigure(0, weight=1)
+        self.learning_row.grid_columnconfigure(1, weight=0)
+        self.learning_row.grid_columnconfigure(2, weight=0)
+
+        self.preference_learning_var = ctk.BooleanVar(value=self.bm.preference_learning_enabled)
+        self.preference_learning_switch = ctk.CTkSwitch(
+            self.learning_row,
+            text="Learn My Brightness Preference",
+            variable=self.preference_learning_var,
+            command=self.toggle_preference_learning,
+        )
+        self.preference_learning_switch.grid(row=0, column=0, sticky="w")
+
+        self.preference_status_label = ctk.CTkLabel(
+            self.learning_row,
+            text=self._preference_status_text(),
+            width=90,
+        )
+        self.preference_status_label.grid(row=0, column=1, padx=(10, 8), sticky="e")
+
+        self.reset_preferences_button = ctk.CTkButton(
+            self.learning_row,
+            text="Reset",
+            width=64,
+            command=self.reset_preference_learning,
+        )
+        self.reset_preferences_button.grid(row=0, column=2, sticky="e")
+
     def change_monitor(self, choice):
         # Find id from name
         for m in self.monitors:
@@ -254,8 +311,120 @@ class App(ctk.CTk):
     def toggle_low_power_mode(self):
         self.bm.set_low_power_mode(self.low_power_var.get())
 
+    def toggle_preference_learning(self):
+        self.bm.set_preference_learning_enabled(self.preference_learning_var.get())
+        self._update_preference_status()
+
+    def reset_preference_learning(self):
+        self.preference_learner.clear()
+        self.bm.preference_sample_count = 0
+        self.bm.learned_preference_offset = 0
+        self._update_preference_status()
+
     def open_support_link(self):
         webbrowser.open(SUPPORT_URL)
+
+    def check_for_updates(self, silent=False):
+        if hasattr(self, "update_button"):
+            self.update_button.configure(state="disabled", text="Checking")
+
+        threading.Thread(
+            target=self._check_for_updates_worker,
+            args=(silent,),
+            daemon=True,
+        ).start()
+
+    def _check_for_updates_worker(self, silent):
+        try:
+            update_info = check_for_update(APP_VERSION)
+        except Exception as exc:
+            self.after(0, lambda error=exc: self._finish_update_check(None, silent, error))
+            return
+
+        self.after(0, lambda: self._finish_update_check(update_info, silent, None))
+
+    def _finish_update_check(self, update_info, silent, error):
+        if hasattr(self, "update_button"):
+            self.update_button.configure(state="normal", text="Updates")
+
+        if error:
+            if not silent:
+                messagebox.showerror("Update Check Failed", f"Could not check for updates:\n\n{error}")
+            return
+
+        if not update_info.is_newer:
+            if not silent:
+                messagebox.showinfo("No Updates", f"You are already using the latest version ({APP_VERSION}).")
+            return
+
+        self._show_update_dialog(update_info)
+
+    def _show_update_dialog(self, update_info):
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Update Available")
+        dialog.geometry("460x360")
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.grid_columnconfigure(0, weight=1)
+        dialog.grid_rowconfigure(1, weight=1)
+
+        title = ctk.CTkLabel(
+            dialog,
+            text=f"Dynamic Brightness {update_info.version} is available",
+            font=ctk.CTkFont(size=16, weight="bold"),
+        )
+        title.grid(row=0, column=0, padx=18, pady=(18, 8), sticky="w")
+
+        notes = ctk.CTkTextbox(dialog, height=170, wrap="word")
+        notes.grid(row=1, column=0, padx=18, pady=8, sticky="nsew")
+        notes.insert("1.0", update_info.notes or "No release notes were provided.")
+        notes.configure(state="disabled")
+
+        button_row = ctk.CTkFrame(dialog, fg_color="transparent")
+        button_row.grid(row=2, column=0, padx=18, pady=(8, 18), sticky="ew")
+        button_row.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkButton(
+            button_row,
+            text="Open Release Page",
+            command=lambda: webbrowser.open(update_info.page_url or RELEASES_URL),
+            width=136,
+        ).grid(row=0, column=1, padx=(0, 8))
+        ctk.CTkButton(
+            button_row,
+            text="Download",
+            command=lambda: self._download_update_from_dialog(dialog, update_info),
+            width=96,
+        ).grid(row=0, column=2, padx=(0, 8))
+        ctk.CTkButton(
+            button_row,
+            text="Later",
+            command=dialog.destroy,
+            width=76,
+        ).grid(row=0, column=3)
+
+    def _download_update_from_dialog(self, dialog, update_info):
+        dialog.destroy()
+        threading.Thread(
+            target=self._download_update_worker,
+            args=(update_info,),
+            daemon=True,
+        ).start()
+
+    def _download_update_worker(self, update_info):
+        try:
+            path = download_update(update_info)
+        except Exception as exc:
+            self.after(0, lambda error=exc: messagebox.showerror("Download Failed", f"Could not download update:\n\n{error}"))
+            return
+
+        self.after(0, lambda: self._show_download_complete(path))
+
+    def _show_download_complete(self, path):
+        messagebox.showinfo(
+            "Download Complete",
+            f"Downloaded update to:\n\n{path}\n\nClose this app before running the new executable.",
+        )
 
     def create_slider(self, parent, row, text, min_val, max_val, default_val, command):
         label = ctk.CTkLabel(parent, text=text)
@@ -264,6 +433,8 @@ class App(ctk.CTk):
         slider = ctk.CTkSlider(parent, from_=min_val, to=max_val, command=command)
         slider.set(default_val)
         slider.grid(row=row, column=1, padx=10, pady=10, sticky="ew")
+        if text in ("Min Brightness (Screen White)", "Max Brightness (Screen Black)"):
+            slider.bind("<ButtonRelease-1>", lambda _event, name=text: self._record_learning_sample_on_slider_release(name))
         
         val_label = ctk.CTkLabel(parent, text=f"{default_val:.1f}", width=40)
         val_label.grid(row=row, column=2, padx=10, pady=10)
@@ -327,6 +498,70 @@ class App(ctk.CTk):
         # actual_val: 0-100
         self.prog_actual.set(actual_val / 100.0)
         self.lbl_actual_val.configure(text=f"{int(actual_val)}%")
+        self._update_preference_status()
+
+    def _remember_learning_slider_values(self):
+        if not hasattr(self, "sliders") or len(self.sliders) < 5:
+            return
+
+        self._last_learning_slider_values = {
+            "min_brightness": int(self.sliders["Min Brightness (Screen White)"][0].get()),
+            "max_brightness": int(self.sliders["Max Brightness (Screen Black)"][0].get()),
+        }
+
+    def _record_learning_sample_on_slider_release(self, slider_name):
+        if not hasattr(self, "sliders") or len(self.sliders) < 5:
+            return
+
+        min_b = int(self.sliders["Min Brightness (Screen White)"][0].get())
+        max_b = int(self.sliders["Max Brightness (Screen Black)"][0].get())
+        self._record_learning_sample_if_needed(
+            self._last_learning_slider_values,
+            min_b,
+            max_b,
+            slider_name,
+        )
+        self._remember_learning_slider_values()
+
+    def _record_learning_sample_if_needed(self, previous_values, min_b, max_b, slider_name):
+        if not previous_values:
+            return
+        if not hasattr(self, "preference_learning_var") or not self.preference_learning_var.get():
+            return
+
+        old_min = previous_values["min_brightness"]
+        old_max = previous_values["max_brightness"]
+        if slider_name == "Min Brightness (Screen White)" and old_min == min_b:
+            return
+        if slider_name == "Max Brightness (Screen Black)" and old_max == max_b:
+            return
+
+        screen_val = self.bm.current_screen_val
+        base_target = compute_target_brightness(screen_val, old_min, old_max)
+        if slider_name == "Min Brightness (Screen White)":
+            preferred_brightness = compute_target_brightness(screen_val, min_b, old_max)
+            sample_type = "min_brightness"
+        else:
+            preferred_brightness = compute_target_brightness(screen_val, old_min, max_b)
+            sample_type = "max_brightness"
+
+        self.bm.record_preference_sample(
+            preferred_brightness=preferred_brightness,
+            base_target=base_target,
+            sample_type=sample_type,
+        )
+        self._update_preference_status()
+
+    def _preference_status_text(self):
+        count = self.preference_learner.sample_count()
+        offset = self.bm.learned_preference_offset
+        if self.bm.preference_learning_enabled and offset:
+            return f"{count} samples, {offset:+.0f}%"
+        return f"{count} samples"
+
+    def _update_preference_status(self):
+        if hasattr(self, "preference_status_label"):
+            self.preference_status_label.configure(text=self._preference_status_text())
 
     def on_closing(self):
         self.minimize_to_tray()

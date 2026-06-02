@@ -18,6 +18,16 @@ class FakeBackend:
 
 
 class LowPowerModeTests(unittest.TestCase):
+    def test_default_low_power_forced_poll_stays_responsive(self):
+        backend = FakeBackend()
+        manager = BrightnessManager(backend=backend)
+        manager.set_low_power_mode(True)
+        manager._last_active_window_id = backend.active_window_id
+
+        self.assertIsNone(manager._should_refresh_in_low_power_mode())
+        self.assertIsNone(manager._should_refresh_in_low_power_mode())
+        self.assertEqual(manager._should_refresh_in_low_power_mode(), "forced_poll")
+
     def test_forced_poll_happens_after_configured_number_of_checks(self):
         backend = FakeBackend()
         manager = BrightnessManager(backend=backend)

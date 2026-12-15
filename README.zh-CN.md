@@ -1,3 +1,5 @@
+<img src="assets/app_icon.png" width="80" alt="柔光屏图标">
+
 # Dynamic Brightness
 
 [English](README.md)

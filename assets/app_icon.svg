@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 384 384">
+  <title>Dynamic Brightness — Soft Screen</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".78" y2="1">
+      <stop stop-color="#05595c"/>
+      <stop offset=".58" stop-color="#004e50"/>
+      <stop offset="1" stop-color="#003c3e"/>
+    </linearGradient>
+    <linearGradient id="mint" x1=".2" y1="0" x2=".7" y2="1">
+      <stop stop-color="#c1ffe0"/>
+      <stop offset="1" stop-color="#9af9cb"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="0" x2="1" y2=".8">
+      <stop stop-color="#91ebc0"/>
+      <stop offset="1" stop-color="#b3ffdc"/>
+    </linearGradient>
+    <linearGradient id="dark" x1="0" y1="0" x2=".35" y2="1">
+      <stop stop-color="#006260"/>
+      <stop offset="1" stop-color="#004448"/>
+    </linearGradient>
+    <linearGradient id="neck" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#62c5a6"/>
+      <stop offset="1" stop-color="#a7ffcf"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#tile)" d="M104 0H280C347 0 384 37 384 104V280C384 347 347 384 280 384H104C37 384 0 347 0 280V104C0 37 37 0 104 0Z"/>
+  <rect x="166" y="270" width="52" height="42" fill="url(#neck)"/>
+  <rect x="128" y="302" width="128" height="26" rx="13" fill="url(#mint)"/>
+  <rect x="40" y="68" width="304" height="210" rx="38" fill="url(#mint)"/>
+  <rect x="64" y="92" width="256" height="162" rx="14" fill="url(#light)"/>
+  <path fill="url(#dark)" d="M64 218C170 228 197 119 320 119V240Q320 254 306 254H78Q64 254 64 240Z"/>
+</svg>

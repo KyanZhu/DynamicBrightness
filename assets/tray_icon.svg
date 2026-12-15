@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 32 32">
+  <title>Dynamic Brightness — Soft Screen, small sizes</title>
+  <rect width="32" height="32" rx="8" fill="#00494b"/>
+  <g fill="#b2ffda">
+    <rect x="3" y="5" width="26" height="18" rx="3.5"/>
+    <path d="M14 22H18V27H14Z"/>
+    <rect x="10" y="26" width="12" height="2.5" rx="1.25"/>
+  </g>
+  <path fill="#00494b" d="M5 18C14 19 17 10 27 10V19Q27 21 25 21H7Q5 21 5 19Z"/>
+</svg>

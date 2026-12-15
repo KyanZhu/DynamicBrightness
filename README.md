@@ -1,3 +1,5 @@
+<img src="assets/app_icon.png" width="80" alt="Soft Screen icon">
+
 # Dynamic Brightness
 
 [中文说明](README.zh-CN.md)

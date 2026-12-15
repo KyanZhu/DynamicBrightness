@@ -20,6 +20,15 @@ Dynamic Brightness 是一个根据当前屏幕内容自动调节显示器亮度�
 - 支持 `config.json` 保存配置
 - 提供单文件 Windows 版本
 
+## 使用说明
+
+- 点右上角 × 收到托盘，已启用的调光继续运行。单击托盘图标或选择 Show 恢复窗口，右键选择 Quit 退出。
+- 最低亮度设为 0% 允许亮画面降到系统零点。两个滑块都设为 0% 会固定零目标。Actual 显示设备最近的回读值，设备不支持时可能达不到 0%。
+- 启用自动调光和 Learn My Brightness Preference 后，按原来的习惯调整 Min / Max。应用记录松手后的选择，临近时间和相似内容会共享偏好。连续微调会合并，手调后 20 秒内优先使用当前设置。
+- 配置和偏好保存在程序旁。新版首次保存使用 `brightness_profile_v2.json`，旧版 `brightness_profile.json` 保持原样。Reset 清空新版学习数据。诊断日志位于 `%LOCALAPPDATA%\DynamicBrightness\app.log`。
+
+[重构记录与验收计划](docs/refactor-plan.zh-CN.md)
+
 ## 平台支持
 
 - Windows：已完成主要功能验证，推荐使用

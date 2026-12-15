@@ -15,13 +15,13 @@ Bright screens reduce brightness. Dark screens raise it again. The goal is simpl
 - Dynamic brightness adjustment based on screen content
 - Adjustable min/max brightness, sensitivity, threshold, and update interval
 - Multi-monitor support
-- Optional brightness preference learning based on 1-hour time buckets
-- Per-bucket learning limits: up to two min-brightness and two max-brightness samples
+- Optional preference learning from Min/Max edits for similar content and nearby times of day
+- Bounded local history with up to five anchors per slider, monitor and hour
 - Low Power Mode with responsive forced refreshes and app-switch refreshes
 - Built-in update checks via GitHub Releases, with one-click exe download
 - Smooth transitions
-- Minimize to tray
-- Settings persistence via `config.json` and local preference profile storage
+- Close to tray with background adjustment, click to restore or choose Quit to exit
+- Settings in `config.json` and preferences in `brightness_profile_v2.json` alongside the executable. Compatible records from `brightness_profile.json` are imported without changing the old file
 - One-file Windows build
 
 ## Platform Support

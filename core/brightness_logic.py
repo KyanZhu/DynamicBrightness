@@ -14,7 +14,8 @@ def apply_learned_preference(base_target, learned_offset):
 
 def compute_next_brightness(current_brightness, target_brightness, threshold, sensitivity):
     diff = target_brightness - current_brightness
-    if abs(diff) <= threshold:
+    # A requested zero must reach the hardware even inside the noise threshold.
+    if diff == 0 or (target_brightness != 0 and abs(diff) <= threshold):
         return current_brightness
 
     step_ratio = clamp(0.2 * sensitivity, 0.01, 1.0)

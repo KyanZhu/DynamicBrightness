@@ -4,7 +4,7 @@ import mss
 from datetime import datetime
 
 from backends.windows import WindowsBrightnessBackend
-from core.brightness_logic import compute_next_brightness, compute_target_brightness
+from core.brightness_logic import clamp, compute_next_brightness, compute_target_brightness
 
 
 def compute_weighted_bgra_brightness(pixels, width, height, step=10):
@@ -146,8 +146,12 @@ class BrightnessManager:
 
     def _compute_target_brightness(self, timestamp, screen_val):
         base_target = self.get_base_target_brightness(screen_val)
+        # A white frame may measure just below 255. Respect the user's zero
+        # endpoint at the integer precision supported by the Windows backend.
+        if self.min_sys_brightness == 0 and base_target < 0.5:
+            base_target = 0
 
-        if not self.preference_learning_enabled or not self.preference_learner:
+        if base_target == 0 or not self.preference_learning_enabled or not self.preference_learner:
             self.learned_preference_offset = 0
             self.learned_preference_confidence = 0
             self.preference_sample_count = (
@@ -161,10 +165,13 @@ class BrightnessManager:
             base_target,
             self.monitor_index,
         )
-        self.learned_preference_offset = adjustment.offset
+        # Both slider positions are limits, even for an inverted legacy profile.
+        lower, upper = sorted((self.min_sys_brightness, self.max_sys_brightness))
+        target = clamp(adjustment.target_brightness, lower, upper)
+        self.learned_preference_offset = clamp(adjustment.offset, lower - base_target, upper - base_target)
         self.learned_preference_confidence = adjustment.confidence
         self.preference_sample_count = adjustment.sample_count
-        return adjustment.target_brightness
+        return target
 
     def record_preference_sample(self, preferred_brightness, timestamp=None, base_target=None, sample_type="preference"):
         if not self.preference_learning_enabled or not self.preference_learner:
@@ -280,23 +287,18 @@ class BrightnessManager:
 
                 # 3. 获取当前实际亮度
                 current_sys = self._get_system_brightness()
+                # Actual brightness is the last readback, not the command.
                 self.actual_brightness = current_sys
 
                 # 4. 调整逻辑
-                diff = target - current_sys
-
-                # 只有当差异超过阈值时才调整，或者正在调整中（这里简化为只看阈值）
-                if abs(diff) > self.threshold:
-                    new_val = compute_next_brightness(
-                        current_sys,
-                        target,
-                        self.threshold,
-                        self.sensitivity,
-                    )
-
-                    # 设置亮度
+                new_val = compute_next_brightness(
+                    current_sys,
+                    target,
+                    self.threshold,
+                    self.sensitivity,
+                )
+                if new_val != current_sys:
                     self._set_system_brightness(new_val)
-                    self.actual_brightness = new_val
 
                 # 5. 回调通知 UI
                 if self.on_status_change:

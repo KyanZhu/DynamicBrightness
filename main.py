@@ -1,12 +1,14 @@
 import json
+import logging
+from logging.handlers import RotatingFileHandler
+from queue import Empty, SimpleQueue
 import os
 import sys
 import threading
 import webbrowser
 from tkinter import messagebox
 import customtkinter as ctk
-from PIL import Image
-import pystray
+from core.tray import TrayController, load_icon
 from brightness_manager import BrightnessManager
 from core.brightness_logic import compute_target_brightness
 from core.preference_learning import PreferenceLearner
@@ -15,7 +17,7 @@ from core.update_checker import check_for_update, download_update
 ctk.set_appearance_mode("System")  # Modes: "System" (standard), "Dark", "Light"
 ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark-blue"
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 DEFAULT_PREFERENCE_LEARNING_ENABLED = True
 
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
@@ -72,8 +74,13 @@ class App(ctk.CTk):
         self.create_widgets()
         self._remember_learning_slider_values()
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
-        self.tray_icon = None
-        self.after(1500, lambda: self.check_for_updates(silent=True))
+        self._closed = False
+        self._events = SimpleQueue()
+        self._notifications = []
+        self.tray = TrayController(self, load_icon((ICON_PNG, ICON_ICO)))
+        self.tray.start()
+        self._poll_id = self.after(75, self._drain_events)
+        self._update_id = self.after(1500, self._startup_check)
 
     def _set_window_icon(self):
         if os.path.exists(ICON_ICO):
@@ -82,56 +89,64 @@ class App(ctk.CTk):
             except Exception as e:
                 print(f"Failed to set window icon: {e}")
 
-    def create_tray_icon(self):
-        if os.path.exists(ICON_PNG):
-            image = Image.open(ICON_PNG)
-        else:
-            image = Image.open(ICON_ICO)
+    def post(self, callback, *args):
+        # Workers never call Tk, even to schedule callbacks.
+        self._events.put((callback, args))
 
-        menu = (
-            pystray.MenuItem('Show', self.show_window, default=True),
-            pystray.MenuItem('Quit', self.quit_app)
-        )
-        return pystray.Icon("DynamicBrightness", image, "Dynamic Brightness", menu)
-
-    def minimize_to_tray(self):
-        self.withdraw() # Hide window
-        if not self.tray_icon:
+    def _drain_events(self):
+        self._poll_id = None
+        while not self._closed:
+            if self.tray.quitting.is_set():
+                self.destroy_app()
+                return
             try:
-                self.tray_icon = self.create_tray_icon()
-                # Run in a separate thread so it doesn't block
-                threading.Thread(target=self._run_tray, daemon=True).start()
-            except Exception as e:
-                print(f"Failed to create tray icon: {e}")
-                self.deiconify() # Restore window if tray fails
+                callback, args = self._events.get_nowait()
+            except Empty:
+                break
+            try:
+                callback(*args)
+            except Exception:
+                logging.exception("UI callback failed")
+        if not self._closed:
+            self._poll_id = self.after(75, self._drain_events)
 
-    def _run_tray(self):
-        try:
-            self.tray_icon.run()
-        except Exception as e:
-            print(f"Tray icon error: {e}")
+    def _startup_check(self):
+        self._update_id = None
+        self.check_for_updates(silent=True)
 
+    def _notify(self, callback, *args):
+        if self.tray.hidden:
+            self._notifications.append((callback, args))
+        elif not self.tray.quitting.is_set():
+            callback(*args)
 
-    def show_window(self, icon, item):
-        # Stop the icon (removes it from tray)
-        if self.tray_icon:
-            self.tray_icon.stop()
-            self.tray_icon = None
-        
-        # Show window in main thread
-        self.after(0, self.deiconify)
+    def show_pending_notifications(self):
+        pending, self._notifications = self._notifications, []
+        for callback, args in pending:
+            self._notify(callback, *args)
 
-    def quit_app(self, icon, item):
-        if self.tray_icon:
-            self.tray_icon.stop()
-        self.after(0, self.destroy_app)
+    def tray_unavailable(self):
+        if messagebox.askretrycancel(
+            "Tray unavailable",
+            "The tray icon is unavailable. Retry to hide, or Cancel to quit.",
+            parent=self,
+        ):
+            self.after_idle(self.on_closing)
+        else:
+            self.destroy_app()
 
     def destroy_app(self):
+        if self._closed:
+            return
+        self._closed = True
+        logging.info("Quit")
+        for timer in (self._poll_id, self._update_id):
+            if timer is not None:
+                self.after_cancel(timer)
+        self.tray.stop()
+        self.bm.stop()
         self.save_config()
-        if self.bm:
-            self.bm.stop()
         self.destroy()
-        sys.exit(0)
 
     def load_config(self):
         if os.path.exists(CONFIG_FILE):
@@ -341,10 +356,10 @@ class App(ctk.CTk):
         try:
             update_info = check_for_update(APP_VERSION)
         except Exception as exc:
-            self.after(0, lambda error=exc: self._finish_update_check(None, silent, error))
+            self.post(self._notify, self._finish_update_check, None, silent, exc)
             return
 
-        self.after(0, lambda: self._finish_update_check(update_info, silent, None))
+        self.post(self._notify, self._finish_update_check, update_info, silent, None)
 
     def _finish_update_check(self, update_info, silent, error):
         if hasattr(self, "update_button"):
@@ -418,10 +433,10 @@ class App(ctk.CTk):
         try:
             path = download_update(update_info)
         except Exception as exc:
-            self.after(0, lambda error=exc: messagebox.showerror("Download Failed", f"Could not download update:\n\n{error}"))
+            self.post(self._notify, messagebox.showerror, "Download Failed", f"Could not download update:\n\n{exc}")
             return
 
-        self.after(0, lambda: self._show_download_complete(path))
+        self.post(self._notify, self._show_download_complete, path)
 
     def _show_download_complete(self, path):
         messagebox.showinfo(
@@ -487,7 +502,7 @@ class App(ctk.CTk):
 
     def on_bm_update(self, screen_val, target_val, actual_val):
         # 回调，需要在主线程更新 UI
-        self.after(0, lambda: self._update_ui_values(screen_val, target_val, actual_val))
+        self.post(self._update_ui_values, screen_val, target_val, actual_val)
 
     def _update_ui_values(self, screen_val, target_val, actual_val):
         # screen_val: 0-255
@@ -567,8 +582,18 @@ class App(ctk.CTk):
             self.preference_status_label.configure(text=self._preference_status_text())
 
     def on_closing(self):
-        self.minimize_to_tray()
+        self.tray.hide()
 
 if __name__ == "__main__":
+    try:
+        log_dir = os.path.join(os.environ.get("LOCALAPPDATA", APP_DIR), "DynamicBrightness")
+        os.makedirs(log_dir, exist_ok=True)
+        handler = RotatingFileHandler(os.path.join(log_dir, "app.log"), maxBytes=256000,
+                                      backupCount=2, encoding="utf-8")
+        logging.basicConfig(level=logging.INFO, handlers=[handler],
+                            format="%(asctime)s %(process)d %(levelname)s %(message)s")
+    except OSError:
+        logging.basicConfig(handlers=[logging.NullHandler()])
+    logging.info("Startup %s", APP_VERSION)
     app = App()
     app.mainloop()

@@ -6,6 +6,35 @@ from datetime import datetime
 from backends.windows import WindowsBrightnessBackend
 from core.brightness_logic import compute_next_brightness, compute_target_brightness
 
+
+def compute_weighted_bgra_brightness(pixels, width, height, step=10):
+    stride = 4
+    center_x = (width - 1) / 2.0
+    center_y = (height - 1) / 2.0
+    max_distance = (center_x ** 2 + center_y ** 2) ** 0.5 or 1.0
+
+    total_brightness = 0.0
+    total_weight = 0.0
+
+    for y in range(0, height, step):
+        row_start = y * width * stride
+        for x in range(0, width, step):
+            offset = row_start + x * stride
+            b = pixels[offset]
+            g = pixels[offset + 1]
+            r = pixels[offset + 2]
+            brightness = 0.299 * r + 0.587 * g + 0.114 * b
+            distance = ((x - center_x) ** 2 + (y - center_y) ** 2) ** 0.5
+            center_weight = 1.0 - min(distance / max_distance, 1.0)
+            weight = 1.0 + center_weight * 1.5
+            total_brightness += brightness * weight
+            total_weight += weight
+
+    if total_weight == 0:
+        return 128
+    return total_brightness / total_weight
+
+
 class BrightnessManager:
     def __init__(self, on_status_change=None, backend=None, preference_learner=None):
         """
@@ -187,26 +216,8 @@ class BrightnessManager:
                 pixels = memoryview(sct_img.bgra)
                 width = sct_img.width
                 height = sct_img.height
-                stride = 4
                 step = 10
-
-                total_brightness = 0.0
-                sample_count = 0
-
-                for y in range(0, height, step):
-                    row_start = y * width * stride
-                    for x in range(0, width, step):
-                        offset = row_start + x * stride
-                        b = pixels[offset]
-                        g = pixels[offset + 1]
-                        r = pixels[offset + 2]
-                        total_brightness += 0.299 * r + 0.587 * g + 0.114 * b
-                        sample_count += 1
-
-                if sample_count == 0:
-                    return 128
-
-                return total_brightness / sample_count
+                return compute_weighted_bgra_brightness(pixels, width, height, step)
         except Exception as e:
             print(f"Screenshot error: {e}")
             return 128 # 出错时返回中间值

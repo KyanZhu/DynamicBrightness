@@ -16,6 +16,7 @@ ctk.set_appearance_mode("System")  # Modes: "System" (standard), "Dark", "Light"
 ctk.set_default_color_theme("blue")  # Themes: "blue" (standard), "green", "dark-blue"
 
 APP_VERSION = "1.1.0"
+DEFAULT_PREFERENCE_LEARNING_ENABLED = True
 
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 RESOURCE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
@@ -64,7 +65,9 @@ class App(ctk.CTk):
             threshold=self.config.get("threshold", 5)
         )
         self.bm.set_low_power_mode(self.config.get("low_power_mode", False))
-        self.bm.set_preference_learning_enabled(self.config.get("preference_learning", False))
+        self.bm.set_preference_learning_enabled(
+            self.config.get("preference_learning", DEFAULT_PREFERENCE_LEARNING_ENABLED)
+        )
         
         self.create_widgets()
         self._remember_learning_slider_values()

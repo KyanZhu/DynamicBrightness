@@ -28,3 +28,7 @@ run.bat
 
 Thumbs.db
 .DS_Store
+
+# Local settings and preferences
+/config.json
+/brightness_profile*.json

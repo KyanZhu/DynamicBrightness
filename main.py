@@ -1,17 +1,21 @@
 import json
 import logging
-from logging.handlers import RotatingFileHandler
-from queue import Empty, SimpleQueue
 import os
 import sys
 import threading
 import webbrowser
+from datetime import datetime
+from logging.handlers import RotatingFileHandler
+from queue import Empty, SimpleQueue
 from tkinter import messagebox
+
 import customtkinter as ctk
-from core.tray import TrayController, load_icon
+
 from brightness_manager import BrightnessManager
 from core.brightness_logic import compute_target_brightness
 from core.preference_learning import PreferenceLearner
+from core.storage import write_json
+from core.tray import TrayController, load_icon
 from core.update_checker import check_for_update, download_update
 
 ctk.set_appearance_mode("System")  # Modes: "System" (standard), "Dark", "Light"
@@ -23,7 +27,8 @@ DEFAULT_PREFERENCE_LEARNING_ENABLED = True
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 RESOURCE_DIR = getattr(sys, "_MEIPASS", APP_DIR)
 CONFIG_FILE = os.path.join(APP_DIR, "config.json")
-PREFERENCE_PROFILE_FILE = os.path.join(APP_DIR, "brightness_profile.json")
+LEGACY_PROFILE_FILE = os.path.join(APP_DIR, "brightness_profile.json")
+PREFERENCE_PROFILE_FILE = os.path.join(APP_DIR, "brightness_profile_v2.json")
 ICON_ICO = os.path.join(RESOURCE_DIR, "assets", "app_icon.ico")
 ICON_PNG = os.path.join(RESOURCE_DIR, "assets", "tray_icon.png")
 SUPPORT_URL = "https://github.com/KyanZhu/DynamicBrightness#support"
@@ -50,7 +55,9 @@ class App(ctk.CTk):
 
         # 初始化管理器
         self.preference_learner = PreferenceLearner(storage_path=PREFERENCE_PROFILE_FILE)
-        self.preference_learner.load()
+        self.preference_learner.load(legacy_path=LEGACY_PROFILE_FILE)
+        self._learning_timer = None
+        self._pending_sample = None
         self.bm = BrightnessManager(
             on_status_change=self.on_bm_update,
             preference_learner=self.preference_learner,
@@ -143,18 +150,39 @@ class App(ctk.CTk):
         for timer in (self._poll_id, self._update_id):
             if timer is not None:
                 self.after_cancel(timer)
-        self.tray.stop()
-        self.bm.stop()
-        self.save_config()
-        self.destroy()
+        try:
+            self._flush_learning()
+        except Exception:
+            logging.exception("Pending preference could not be saved")
+        finally:
+            self.tray.stop()
+            self.bm.stop()
+            self.save_config()
+            self.destroy()
 
     def load_config(self):
         if os.path.exists(CONFIG_FILE):
             try:
-                with open(CONFIG_FILE, "r") as f:
-                    return json.load(f)
-            except Exception as e:
-                print(f"Error loading config: {e}")
+                with open(CONFIG_FILE, encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    return {}
+                limits = {
+                    "min_brightness": (0, 100), "max_brightness": (0, 100),
+                    "sensitivity": (0.1, 2), "threshold": (0, 20),
+                    "update_interval": (0.2, 2), "monitor_index": (1, 256),
+                }
+                config = {}
+                for key, (low, high) in limits.items():
+                    value = data.get(key)
+                    if type(value) in (float, int) and low <= value <= high:
+                        config[key] = int(value) if key == "monitor_index" else value
+                for key in ("preference_learning", "low_power_mode"):
+                    if isinstance(data.get(key), bool):
+                        config[key] = data[key]
+                return config
+            except (OSError, ValueError):
+                logging.exception("Error loading config")
         return {}
 
     def save_config(self):
@@ -170,10 +198,9 @@ class App(ctk.CTk):
                 "low_power_mode": bool(self.low_power_var.get()),
                 "preference_learning": bool(self.preference_learning_var.get())
             }
-            with open(CONFIG_FILE, "w") as f:
-                json.dump(config, f, indent=4)
-        except Exception as e:
-            print(f"Error saving config: {e}")
+            write_json(CONFIG_FILE, config)
+        except Exception:
+            logging.exception("Error saving config")
 
     def create_widgets(self):
         # --- 顶部开关 ---
@@ -323,6 +350,7 @@ class App(ctk.CTk):
         # Find id from name
         for m in self.monitors:
             if m["name"] == choice:
+                self._flush_learning()
                 self.bm.set_monitor(m["id"])
                 break
 
@@ -330,10 +358,12 @@ class App(ctk.CTk):
         self.bm.set_low_power_mode(self.low_power_var.get())
 
     def toggle_preference_learning(self):
+        self._cancel_learning()
         self.bm.set_preference_learning_enabled(self.preference_learning_var.get())
         self._update_preference_status()
 
     def reset_preference_learning(self):
+        self._cancel_learning()
         self.preference_learner.clear()
         self.bm.preference_sample_count = 0
         self.bm.learned_preference_offset = 0
@@ -466,11 +496,12 @@ class App(ctk.CTk):
 
     def toggle_active(self):
         if self.switch_var.get():
-            self.bm.start()
-            print("Started")
+            if not self.bm.start():
+                self.switch_var.set(False)
         else:
+            self._flush_learning()
             self.bm.stop()
-            print("Stopped")
+            self._update_preference_status()
 
     def update_params(self, _=None):
         # 确保所有 slider 都已初始化
@@ -505,17 +536,13 @@ class App(ctk.CTk):
         self.post(self._update_ui_values, screen_val, target_val, actual_val)
 
     def _update_ui_values(self, screen_val, target_val, actual_val):
-        # screen_val: 0-255
-        self.prog_screen.set(screen_val / 255.0)
-        self.lbl_screen_val.configure(text=f"{int(screen_val)}")
-        
-        # target_val: 0-100
-        self.prog_target.set(target_val / 100.0)
-        self.lbl_target_val.configure(text=f"{int(target_val)}%")
-        
-        # actual_val: 0-100
-        self.prog_actual.set(actual_val / 100.0)
-        self.lbl_actual_val.configure(text=f"{int(actual_val)}%")
+        for progress, label, value, scale, unit in (
+            (self.prog_screen, self.lbl_screen_val, screen_val, 255, ""),
+            (self.prog_target, self.lbl_target_val, target_val, 100, "%"),
+            (self.prog_actual, self.lbl_actual_val, actual_val, 100, "%"),
+        ):
+            progress.set(value / scale if value is not None else 0)
+            label.configure(text=f"{int(value)}{unit}" if value is not None else "N/A")
         self._update_preference_status()
 
     def _remember_learning_slider_values(self):
@@ -542,40 +569,54 @@ class App(ctk.CTk):
         self._remember_learning_slider_values()
 
     def _record_learning_sample_if_needed(self, previous_values, min_b, max_b, slider_name):
-        if not previous_values:
+        if not previous_values or not self.bm.preference_learning_enabled:
             return
-        if not hasattr(self, "preference_learning_var") or not self.preference_learning_var.get():
+        kind = "min_brightness" if slider_name.startswith("Min ") else "max_brightness"
+        if previous_values[kind] == (min_b if kind == "min_brightness" else max_b):
             return
+        context = self.bm.learning_context()
+        if context is None:
+            return
+        screen, monitor = context
+        base = compute_target_brightness(screen, previous_values["min_brightness"],
+                                         previous_values["max_brightness"])
+        preferred = compute_target_brightness(screen, min_b, max_b)
+        if abs(preferred - base) < 0.01:
+            return
+        self._cancel_learning()
+        # Freeze the scene at release. A burst of edits records only the last choice.
+        self._pending_sample = dict(timestamp=datetime.now(), screen_val=screen,
+                                    monitor_index=monitor, sample_type=kind,
+                                    preferred_brightness=preferred, base_target=base)
+        self._learning_timer = self.after(1200, self._flush_learning)
 
-        old_min = previous_values["min_brightness"]
-        old_max = previous_values["max_brightness"]
-        if slider_name == "Min Brightness (Screen White)" and old_min == min_b:
-            return
-        if slider_name == "Max Brightness (Screen Black)" and old_max == max_b:
-            return
+    def _cancel_learning(self):
+        if self._learning_timer is not None:
+            self.after_cancel(self._learning_timer)
+        self._pending_sample = self._learning_timer = None
 
-        screen_val = self.bm.current_screen_val
-        base_target = compute_target_brightness(screen_val, old_min, old_max)
-        if slider_name == "Min Brightness (Screen White)":
-            preferred_brightness = compute_target_brightness(screen_val, min_b, old_max)
-            sample_type = "min_brightness"
-        else:
-            preferred_brightness = compute_target_brightness(screen_val, old_min, max_b)
-            sample_type = "max_brightness"
-
-        self.bm.record_preference_sample(
-            preferred_brightness=preferred_brightness,
-            base_target=base_target,
-            sample_type=sample_type,
-        )
-        self._update_preference_status()
+    def _flush_learning(self):
+        sample = self._pending_sample
+        self._cancel_learning()
+        if sample:
+            self.bm.record_preference_sample(**sample)
+            self._update_preference_status()
 
     def _preference_status_text(self):
-        count = self.preference_learner.sample_count()
-        offset = self.bm.learned_preference_offset
-        if self.bm.preference_learning_enabled and offset:
-            return f"{count} samples, {offset:+.0f}%"
-        return f"{count} samples"
+        if self.preference_learner.error:
+            return self.preference_learner.error
+        if not self.bm.preference_learning_enabled:
+            return "Off"
+        if not self.bm.running:
+            return "Paused"
+        if self.bm.learning_context() is None:
+            return "Waiting"
+        if self._pending_sample or self.bm.manual_override:
+            return "Manual"
+        count = self.bm.preference_sample_count
+        if not count:
+            return "No match"
+        return f"{count} near, {self.bm.learned_preference_offset:+.0f}%"
 
     def _update_preference_status(self):
         if hasattr(self, "preference_status_label"):

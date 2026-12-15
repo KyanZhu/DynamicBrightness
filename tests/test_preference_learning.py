@@ -8,7 +8,7 @@ from core.preference_learning import PreferenceLearner
 
 
 class PreferenceLearnerTests(unittest.TestCase):
-    def test_uses_one_hour_time_buckets(self):
+    def test_blends_over_hour_boundary_and_ignores_distant_hours(self):
         learner = PreferenceLearner(min_samples=1)
 
         morning = datetime(2026, 6, 1, 9, 15)
@@ -21,9 +21,12 @@ class PreferenceLearnerTests(unittest.TestCase):
         other_hour = learner.get_adjustment(next_hour, screen_brightness=82, base_target=60, monitor_index=1)
 
         self.assertLess(same_hour.target_brightness, 60)
-        self.assertEqual(other_hour.target_brightness, 60)
+        self.assertLess(other_hour.target_brightness, 60)
+        self.assertAlmostEqual(same_hour.target_brightness, other_hour.target_brightness, delta=1)
+        distant = learner.get_adjustment(datetime(2026, 6, 1, 13), 82, 60)
+        self.assertEqual(distant.target_brightness, 60)
 
-    def test_requires_enough_samples_before_adjusting(self):
+    def test_few_samples_only_partially_adjust(self):
         learner = PreferenceLearner(min_samples=3)
         when = datetime(2026, 6, 1, 21, 30)
 
@@ -32,8 +35,8 @@ class PreferenceLearnerTests(unittest.TestCase):
 
         adjustment = learner.get_adjustment(when, screen_brightness=122, base_target=50, monitor_index=1)
 
-        self.assertEqual(adjustment.target_brightness, 50)
-        self.assertEqual(adjustment.confidence, 0)
+        self.assertTrue(35 < adjustment.target_brightness < 50)
+        self.assertTrue(0 < adjustment.confidence < 1)
 
     def test_applies_learned_offset_with_safety_limit(self):
         learner = PreferenceLearner(min_samples=3, max_adjustment=15)
@@ -87,7 +90,8 @@ class PreferenceLearnerTests(unittest.TestCase):
         adjustment = learner.get_adjustment(when, screen_brightness=20, base_target=80, monitor_index=1)
 
         self.assertEqual(learner.sample_count(), 10)
-        self.assertEqual(adjustment.sample_count, 10)
+        # Only the three nearest anchors per slider are within 64 levels.
+        self.assertEqual(adjustment.sample_count, 6)
 
     def test_merges_nearby_anchor_points_instead_of_growing(self):
         learner = PreferenceLearner(min_samples=1, merge_distance=16)

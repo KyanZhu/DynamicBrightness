@@ -90,7 +90,8 @@ class TrayController:
             if not self.pending_hide:
                 self.pending_hide = True
                 self.start()
-                self.window.after(4000, self._check_timeout, self.icon)
+                if self.pending_hide and not self.quitting.is_set():
+                    self.window.after(4000, self._check_timeout, self.icon)
             return
         self.pending_hide = False
         self.generation += 1

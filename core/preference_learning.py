@@ -1,9 +1,14 @@
 import json
+import logging
+import math
 import os
+import re
 from dataclasses import dataclass
 from datetime import datetime
+from threading import RLock
 
-from core.brightness_logic import apply_learned_preference, clamp
+from core.brightness_logic import clamp
+from core.storage import write_json
 
 
 @dataclass
@@ -14,229 +19,197 @@ class PreferenceAdjustment:
     sample_count: int
 
 
+def _number(value, maximum):
+    value = float(value)
+    if not 0 <= value <= maximum:
+        raise ValueError("Invalid sample value")
+    return value
+
+
+def _as_datetime(timestamp):
+    return timestamp if isinstance(timestamp, datetime) else datetime.fromtimestamp(float(timestamp))
+
+
+def _minute(when):
+    return when.hour * 60 + when.minute + when.second / 60
+
+
+def _time_distance(a, b):
+    minutes = abs(a - b)
+    return min(minutes, 1440 - minutes)
+
+
 class PreferenceLearner:
-    def __init__(
-        self,
-        storage_path=None,
-        min_samples=3,
-        max_adjustment=35,
-        screen_bucket_size=32,
-        max_points_per_bar=5,
-        merge_distance=16,
-        merge_existing_weight=0.7,
-    ):
+    """Bounded per-monitor anchors. Hour keys limit storage, not prediction."""
+
+    def __init__(self, storage_path=None, min_samples=3, max_adjustment=35,
+                 max_points_per_bar=5, merge_distance=16, merge_existing_weight=0.7):
         self.storage_path = storage_path
-        self.min_samples = int(min_samples)
+        self.min_samples = max(1, int(min_samples))
         self.max_adjustment = float(max_adjustment)
-        self.screen_bucket_size = int(screen_bucket_size)
-        self.max_points_per_bar = int(max_points_per_bar)
+        self.max_points_per_bar = max(1, int(max_points_per_bar))
         self.merge_distance = float(merge_distance)
         self.merge_existing_weight = float(merge_existing_weight)
         self.buckets = {}
+        self.skipped = 0
+        self.error = None
+        self._read_only = False
+        self._lock = RLock()
 
-    def record_sample(
-        self,
-        timestamp,
-        screen_brightness,
-        base_target,
-        preferred_brightness,
-        monitor_index=1,
-        sample_type="preference",
-    ):
-        key = self._bucket_key(timestamp, screen_brightness, monitor_index)
-        offset = clamp(float(preferred_brightness), 0, 100) - clamp(float(base_target), 0, 100)
-        bucket = self._normalize_bucket(self.buckets.get(key))
-        sample_type = str(sample_type)
+    @staticmethod
+    def _key(monitor, hour):
+        return f"monitor:{int(monitor)}|hour:{hour:02d}"
 
-        samples = bucket["samples"].setdefault(sample_type, [])
-        incoming = {
-            "screen_brightness": clamp(float(screen_brightness), 0, 255),
-            "base_target": clamp(float(base_target), 0, 100),
-            "offset": offset,
-            "preferred_brightness": clamp(float(preferred_brightness), 0, 100),
-            "seen_count": 1,
-            "updated_at": self._to_datetime(timestamp).isoformat(),
-        }
+    def record_sample(self, timestamp, screen_brightness, base_target, preferred_brightness,
+                      monitor_index=1, sample_type="preference"):
+        # The previous base is accepted for callers upgrading from v1. The
+        # user's final choice already includes the slider edit.
+        when = _as_datetime(timestamp)
+        key = self._key(monitor_index, when.hour)
+        screen = _number(screen_brightness, 255)
+        preferred = _number(preferred_brightness, 100)
+        with self._lock:
+            samples = self.buckets.setdefault(key, {}).setdefault(sample_type, [])
+            nearest = min(samples, key=lambda s: abs(s["screen_brightness"] - screen), default=None)
+            count = 1
+            if nearest and abs(nearest["screen_brightness"] - screen) <= self.merge_distance:
+                samples.remove(nearest)
+                # Reduce inertia after a long gap or migration from the old algorithm.
+                age = max(0, (when - datetime.fromisoformat(nearest["updated_at"])).days)
+                retention = self.merge_existing_weight * (0.5 ** (age / 30))
+                if nearest.get("legacy"):
+                    retention *= 0.25
+                screen += retention * (nearest["screen_brightness"] - screen)
+                preferred += retention * (nearest["preferred_brightness"] - preferred)
+                count += nearest["seen_count"]
+            elif len(samples) >= self.max_points_per_bar:
+                samples.remove(min(samples, key=self._priority))
+            samples.append(dict(screen_brightness=screen, preferred_brightness=preferred,
+                                seen_count=count, updated_at=when.isoformat()))
 
-        close_sample = self._nearest_sample(samples, incoming["screen_brightness"])
-        if close_sample and abs(close_sample["screen_brightness"] - incoming["screen_brightness"]) <= self.merge_distance:
-            self._merge_sample(close_sample, incoming)
-        elif len(samples) < self.max_points_per_bar:
-            samples.append(incoming)
-        else:
-            replace_index = self._replacement_index(samples)
-            samples[replace_index] = incoming
-
-        bucket["last_updated"] = self._to_datetime(timestamp).isoformat()
-        self.buckets[key] = bucket
+    @staticmethod
+    def _priority(sample):
+        return min(sample["seen_count"], 10), sample["updated_at"]
 
     def get_adjustment(self, timestamp, screen_brightness, base_target, monitor_index=1):
-        key = self._bucket_key(timestamp, screen_brightness, monitor_index)
-        bucket = self.buckets.get(key)
-        base_target = clamp(float(base_target), 0, 100)
+        when = _as_datetime(timestamp)
+        base = clamp(float(base_target), 0, 100)
+        screen = _number(screen_brightness, 255)
+        # Snapshot immutable anchors under the same lock used for edits/reset.
+        with self._lock:
+            points = [
+                point for delta in range(-2, 3)
+                for samples in self.buckets.get(self._key(monitor_index, (when.hour + delta) % 24), {}).values()
+                for point in samples
+            ]
 
-        bucket = self._normalize_bucket(bucket)
-        count = self._bucket_sample_count(bucket) if bucket else 0
+        matches = []
+        count = 0
+        for point in points:
+            updated = datetime.fromisoformat(point["updated_at"])
+            minutes = _time_distance(_minute(when), _minute(updated))
+            distance = abs(screen - point["screen_brightness"])
+            if minutes >= 120 or distance >= 64:
+                continue
+            age_days = max(0, (when - updated).total_seconds() / 86400)
+            # Continuous taper across hour boundaries, including midnight.
+            similarity = (1 - minutes / 120) * (1 - (distance / 64) ** 2) ** 2
+            similarity /= 1 + (distance / 5) ** 2
+            weight = similarity * 0.5 ** (age_days / 30) * min(point["seen_count"], max(3, self.min_samples))
+            if point.get("legacy"):
+                weight *= 0.25
+            matches.append((weight, point["preferred_brightness"]))
+            count += point["seen_count"]
 
-        if not bucket or count < self.min_samples:
-            return PreferenceAdjustment(base_target, 0, 0, count)
-
-        confidence = 1.0
-        avg_offset = self._bucket_weighted_offset(bucket, screen_brightness)
-        offset = clamp(avg_offset * confidence, -self.max_adjustment, self.max_adjustment)
-        target = apply_learned_preference(base_target, offset)
-        return PreferenceAdjustment(target, offset, confidence, count)
+        total = sum(w for w, _ in matches)
+        if total < 1e-6:
+            return PreferenceAdjustment(base, 0, 0, 0)
+        estimate = sum(w * value for w, value in matches) / total
+        spread = math.sqrt(sum(w * (value - estimate) ** 2 for w, value in matches) / total)
+        confidence = min(1.0, total / self.min_samples) / (1 + spread / 35)
+        offset = clamp((estimate - base) * confidence, -self.max_adjustment, self.max_adjustment)
+        return PreferenceAdjustment(base + offset, offset, confidence, count)
 
     def clear(self):
-        self.buckets = {}
+        with self._lock:
+            self.buckets = {}
+            self.skipped = 0
         self.save()
 
     def sample_count(self):
-        return sum(self._bucket_sample_count(self._normalize_bucket(bucket)) for bucket in self.buckets.values())
+        with self._lock:
+            return sum(p["seen_count"] for b in self.buckets.values() for a in b.values() for p in a)
 
     def anchor_count(self):
-        return sum(self._bucket_anchor_count(self._normalize_bucket(bucket)) for bucket in self.buckets.values())
+        with self._lock:
+            return sum(len(a) for b in self.buckets.values() for a in b.values())
 
-    def load(self):
-        if not self.storage_path or not os.path.exists(self.storage_path):
+    def load(self, legacy_path=None):
+        path = self.storage_path
+        if not path:
             return
-
+        if not os.path.exists(path):
+            path = legacy_path
+        if not path or not os.path.exists(path):
+            return
         try:
-            with open(self.storage_path, "r") as profile_file:
-                data = json.load(profile_file)
-        except Exception as exc:
-            print(f"Error loading preference profile: {exc}")
-            return
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            if (not isinstance(data, dict) or data.get("version", 1) not in (1, 2)
+                    or not isinstance(data.get("buckets"), dict)):
+                raise ValueError("Invalid or unsupported profile")
+            self._read_profile(data["buckets"], data.get("version", 1))
+        except (OSError, ValueError, TypeError):
+            logging.exception("Cannot load preference profile")
+            self.error = "Profile error"
+            # Never overwrite an unreadable or newer file.
+            self._read_only = path == self.storage_path
 
-        self.buckets = self._migrate_bucket_keys(data.get("buckets", {}))
+    def _read_profile(self, buckets, version):
+        result = {}
+        self.skipped = 0
+        for key, bucket in buckets.items():
+            match = re.fullmatch(r"monitor:(\d+)\|hour:([01]\d|2[0-3])(?:\|screen:\d+)?", key)
+            if not match or not isinstance(bucket, dict) or not isinstance(bucket.get("samples"), dict):
+                self.skipped += 1
+                continue
+            new_key = self._key(*map(int, match.groups()))
+            for kind, samples in bucket["samples"].items():
+                if kind not in ("preference", "min_brightness", "max_brightness") or not isinstance(samples, list):
+                    self.skipped += 1
+                    continue
+                dest = result.setdefault(new_key, {}).setdefault(kind, [])
+                for point in samples:
+                    try:
+                        # Some v1 entries contain only an offset. Do not invent
+                        # a screen value for them or overwrite the legacy file.
+                        screen = _number(point["screen_brightness"], 255)
+                        preferred = _number(point["preferred_brightness"], 100)
+                        updated = datetime.fromisoformat(point.get("updated_at") or bucket.get("last_updated"))
+                        count = int(point.get("seen_count", 1))
+                        if count < 1 or updated.tzinfo is not None:
+                            raise ValueError("Invalid preference anchor")
+                    except (KeyError, ValueError, TypeError, OverflowError):
+                        self.skipped += 1
+                        continue
+                    dest.append(dict(screen_brightness=screen, preferred_brightness=preferred,
+                                     seen_count=count, updated_at=updated.isoformat(),
+                                     legacy=version == 1 or bool(point.get("legacy"))))
+                dest.sort(key=self._priority, reverse=True)
+                del dest[self.max_points_per_bar:]
+        with self._lock:
+            self.buckets = result
+        if self.skipped:
+            logging.warning("Ignored %d incompatible preference records", self.skipped)
 
     def save(self):
-        if not self.storage_path:
+        if not self.storage_path or self._read_only:
             return
-
         try:
-            with open(self.storage_path, "w") as profile_file:
-                json.dump({
-                    "version": 1,
-                    "buckets": self.buckets,
-                }, profile_file, indent=4)
-        except Exception as exc:
-            print(f"Error saving preference profile: {exc}")
-
-    def _bucket_key(self, timestamp, screen_brightness, monitor_index):
-        when = self._to_datetime(timestamp)
-        hour = when.hour
-        return f"monitor:{int(monitor_index)}|hour:{hour:02d}"
-
-    def _to_datetime(self, timestamp):
-        if isinstance(timestamp, datetime):
-            return timestamp
-        return datetime.fromtimestamp(float(timestamp))
-
-    def _normalize_bucket(self, bucket):
-        if not bucket:
-            return {
-                "samples": {},
-                "last_updated": None,
-            }
-
-        if "samples" in bucket:
-            return bucket
-
-        count = int(bucket.get("count", 0))
-        samples = []
-        if count:
-            avg_offset = float(bucket.get("avg_offset", 0))
-            avg_preferred = float(bucket.get("avg_preferred", 0))
-            samples = [
-                {
-                    "screen_brightness": 128,
-                    "base_target": 0,
-                    "offset": avg_offset,
-                    "preferred_brightness": avg_preferred,
-                    "seen_count": 1,
-                    "updated_at": bucket.get("last_updated"),
-                }
-                for _ in range(count)
-            ]
-
-        return {
-            "samples": {"preference": samples},
-            "last_updated": bucket.get("last_updated"),
-        }
-
-    def _bucket_sample_count(self, bucket):
-        return sum(
-            int(sample.get("seen_count", 1))
-            for samples in bucket.get("samples", {}).values()
-            for sample in samples
-        )
-
-    def _bucket_anchor_count(self, bucket):
-        return sum(len(samples) for samples in bucket.get("samples", {}).values())
-
-    def _bucket_weighted_offset(self, bucket, screen_brightness):
-        weighted_sum = 0.0
-        total_weight = 0.0
-        current_screen = clamp(float(screen_brightness), 0, 255)
-
-        for samples in bucket.get("samples", {}).values():
-            for sample in samples:
-                distance = abs(float(sample.get("screen_brightness", current_screen)) - current_screen)
-                weight = 1.0 / (1.0 + distance)
-                weighted_sum += float(sample.get("offset", 0)) * weight
-                total_weight += weight
-
-        if not total_weight:
-            return 0
-        return weighted_sum / total_weight
-
-    def _nearest_sample(self, samples, screen_brightness):
-        if not samples:
-            return None
-        return min(samples, key=lambda sample: abs(float(sample.get("screen_brightness", 0)) - screen_brightness))
-
-    def _merge_sample(self, existing, incoming):
-        existing_weight = self.merge_existing_weight
-        incoming_weight = 1.0 - existing_weight
-        existing["screen_brightness"] = existing["screen_brightness"] * existing_weight + incoming["screen_brightness"] * incoming_weight
-        existing["base_target"] = existing.get("base_target", incoming["base_target"]) * existing_weight + incoming["base_target"] * incoming_weight
-        existing["offset"] = existing["offset"] * existing_weight + incoming["offset"] * incoming_weight
-        existing["preferred_brightness"] = (
-            existing["preferred_brightness"] * existing_weight
-            + incoming["preferred_brightness"] * incoming_weight
-        )
-        existing["seen_count"] = int(existing.get("seen_count", 1)) + 1
-        existing["updated_at"] = incoming["updated_at"]
-
-    def _replacement_index(self, samples):
-        return min(
-            range(len(samples)),
-            key=lambda index: (
-                int(samples[index].get("seen_count", 1)),
-                samples[index].get("updated_at") or "",
-            ),
-        )
-
-    def _migrate_bucket_keys(self, buckets):
-        migrated = {}
-        for key, bucket in buckets.items():
-            new_key = key.split("|screen:", 1)[0]
-            normalized = self._normalize_bucket(bucket)
-            if new_key not in migrated:
-                migrated[new_key] = normalized
-                continue
-
-            target = self._normalize_bucket(migrated[new_key])
-            for sample_type, samples in normalized.get("samples", {}).items():
-                target_samples = target["samples"].setdefault(sample_type, [])
-                target_samples.extend(samples)
-                target["samples"][sample_type] = self._trim_samples(target_samples)
-            target["last_updated"] = normalized.get("last_updated") or target.get("last_updated")
-            migrated[new_key] = target
-        return migrated
-
-    def _trim_samples(self, samples):
-        while len(samples) > self.max_points_per_bar:
-            del samples[self._replacement_index(samples)]
-        return samples
+            with self._lock:
+                data = {key: {"samples": samples} for key, samples in self.buckets.items()}
+                write_json(self.storage_path, {"version": 2, "buckets": data})
+            self.error = None
+        except (OSError, ValueError):
+            logging.exception("Cannot save preference profile")
+            self.error = "Save failed"

@@ -1,7 +1,0 @@
-screen-brightness-control>=0.27.0
-pywin32; sys_platform == "win32"
-mss
-customtkinter
-Pillow
-packaging
-pystray

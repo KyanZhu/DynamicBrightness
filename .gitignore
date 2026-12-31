@@ -32,3 +32,6 @@ Thumbs.db
 # Local settings and preferences
 /config.json
 /brightness_profile*.json
+/rust/target/
+/rust/src-tauri/gen/
+node_modules/

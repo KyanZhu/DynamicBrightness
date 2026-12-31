@@ -1,0 +1,13 @@
+[package]
+name = "brightness-engine"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+brightness-core.workspace = true
+brightness-learning.workspace = true
+brightness-windows.workspace = true
+tempfile = "3"

@@ -1,0 +1,57 @@
+:root{font:14px "Segoe UI Variable","Segoe UI","Microsoft YaHei UI",sans-serif;color:#1b2b35;background:white;--accent:#007666;--line:#e4e9ec;--muted:#586875}
+*{box-sizing:border-box;letter-spacing:0}
+button,select,input{font:inherit;color:inherit}
+button,select,input[type=number]{background:white;border:1px solid #d5dfe2;min-height:33px;padding:5px 11px;border-radius:6px}
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;font-weight:500}
+button:hover,select:hover{background:#edf5f4}
+button:disabled,input:disabled{opacity:.5;cursor:default}
+button:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+svg.lucide{width:18px;height:18px;stroke-width:1.75;flex-shrink:0}
+.shell{height:100vh;display:grid;grid-template-columns:186px minmax(0,1fr)}
+aside{background:#f3f6f7;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:23px 12px}
+.brand{font-size:16px;line-height:20px;display:flex;align-items:center;font-weight:650;gap:11px;margin:0 6px 30px}
+nav{display:grid;gap:5px}
+nav button,.link,.segment button{border:0;background:transparent}
+nav button{justify-content:flex-start;gap:13px;min-height:41px;color:#42505b;padding-left:13px}
+nav button.selected{color:#006455;background:#d6eee7;font-weight:600}
+.bottom{display:flex;align-items:center;gap:9px;margin:auto 12px 0;color:var(--muted);font-size:13px}
+.bottom i{width:8px;height:8px;border-radius:50%;background:#a2adb5}
+.bottom i.on{background:#00886f}
+main{overflow:auto;padding:21px 30px 28px}
+header,.display,.row,.meter,.slider,.legend,.about{display:flex;align-items:center;gap:12px}
+header{margin-bottom:13px;justify-content:space-between}
+h1,h2{margin:0;font-size:23px;font-weight:650}
+.display{gap:7px;color:var(--muted);min-width:0;max-width:65%}
+.display select{max-width:210px;min-width:0;color:#233741;text-overflow:ellipsis}
+.row{min-height:51px;justify-content:space-between;flex-wrap:wrap}
+.row>span,.row>small,.row>strong{margin-right:auto;overflow-wrap:anywhere}
+strong{font-weight:600;font-size:15px}
+.row.lead{border-bottom:1px solid var(--line)}
+.line{border-top:1px solid var(--line);padding-top:10px;margin-top:12px}
+.toggle{min-height:23px;width:42px;padding:3px;border:0;border-radius:15px;background:#819099;justify-content:flex-start}
+.toggle i{width:17px;height:17px;border-radius:50%;background:white}
+.toggle[aria-checked=true]{background:var(--accent);justify-content:flex-end}
+.meter{margin:11px 0 1px;gap:25px}
+.value{font-size:46px;font-weight:600;line-height:1.3;margin-right:auto;font-variant-numeric:tabular-nums}
+.value span{font-size:24px;margin-left:4px;color:var(--accent)}
+.stat,small,.legend{color:var(--muted);font-size:13px}
+.stat b{display:block;color:#233741;margin-top:4px;font-size:16px;font-weight:600}
+.slider{min-height:40px}
+div.slider{margin-bottom:7px;color:var(--accent)}
+div.slider svg{width:23px;height:23px}
+.slider span{width:76px}
+.slider b{width:43px;text-align:right;font-weight:500;font-variant-numeric:tabular-nums}
+input[type=range]{accent-color:var(--accent);min-width:0;flex:1;cursor:pointer}
+input[type=number]{width:75px}
+.link{color:var(--accent);padding:4px;overflow-wrap:anywhere}
+.segment{background:#eff3f5;border-radius:7px;padding:3px;display:flex}
+.segment button{min-height:28px;padding:4px 12px;font-size:13px}
+.segment .selected{background:white;color:var(--accent);box-shadow:0 1px 3px #162d4020}
+.primary{background:var(--accent);border-color:var(--accent);color:white}
+.primary:hover{background:#005e52}
+.legend{justify-content:center;gap:20px}
+.legend span:before{content:"";display:inline-block;width:18px;border-top:2px dashed #8291a3;margin:0 6px 4px 0}
+.legend span:last-child:before{border-top:3px solid var(--accent)}
+.error{color:#ab3022;background:#fff2ee;padding:8px;border:0;border-radius:5px;overflow-wrap:anywhere}
+.about{margin:34px 0}
+@media(max-width:700px){.shell{grid-template-columns:145px minmax(0,1fr)}aside{padding:18px 6px}.brand{font-size:14px;gap:5px}main{padding:16px}nav button{gap:7px;padding-left:8px}.meter{gap:12px}.segment button{padding:4px 8px}}

@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is inspired by Keep a Changelog and follows semantic-style versioning.
 
+## [2.0.0] - 2026-12-31
+
+- Rebuilt the Windows x64 app in Rust with a Tauri and Svelte settings window. Closing the window keeps the brightness engine running in the tray.
+- Added independent per-display control, hardware-based display matching and 3-, 5- or 10-point calibration. Set the dark and light endpoints first, then fine-tune the interpolated suggestions.
+- Added center-weighted screen sampling, time-aware brightness curves, low power mode and optional ambient light adjustment.
+- Integrated per-app learning into the preference curve. A matching app contributes 30% of the correction. Manual changes hold for 20 seconds; calibration and limit edits do not train the model.
+- Added per-app pause rules, optional idle dimming, startup in the tray, and English and Simplified Chinese settings.
+- Moved settings and learned preferences to `%LOCALAPPDATA%\com.dynamicbrightness.desktop`. On first use, compatible `config.json` and `brightness_profile_v2.json` files beside the EXE can be imported without modifying the originals.
+
+Version 2 is the only maintained release line. Earlier releases remain available for existing users.
+
 ## [1.1.0] - 2026-06-02
 
 ### Added

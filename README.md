@@ -1,69 +1,75 @@
-<img src="assets/app_icon.png" width="80" alt="Soft Screen icon">
+<p align="center">
+  <img src="assets/app_icon.png" width="96" height="96" alt="Dynamic Brightness">
+</p>
 
-# Dynamic Brightness
+<h1 align="center">Dynamic Brightness</h1>
 
-[中文说明](README.zh-CN.md)
+<p align="center">根据每块屏幕上的内容，自动调节 Windows 显示器亮度。</p>
 
-**Automatic brightness for Windows that adapts to what's on each display.**
+<p align="center"><strong>简体中文</strong> · <a href="README.en.md">English</a></p>
 
-Switch from a dark code editor to a white document and Dynamic Brightness lowers the backlight. Switch back and it gradually brightens the display. With code on one monitor and a document on another, each screen can adjust independently.
+从深色编辑器切到白底文档时，Dynamic Brightness 会调低背光；切回编辑器时，再逐渐调亮。如果两块屏幕上分别开着代码和文档，它们可以各自保持适合当前画面的亮度。
 
-[2.0.0 · Rust build notes](rust/README.md) · [Local data](#local-data)
+[快速开始](#快速开始) · [亮度校准](#校准如何工作) · [偏好学习](#偏好学习) · [常用设置](#常用设置) · [本地数据](#本地数据)
 
-## Quick start
+## 快速开始
 
-Run the EXE on Windows x64. Dynamic Brightness adjusts the display's hardware brightness directly. Built-in displays need Windows brightness control. External monitors need DDC/CI. If the app can't read an external monitor's brightness, check that DDC/CI is enabled in the monitor's own menu.
+在 Windows x64 上运行 EXE。程序直接调节显示器的硬件亮度。内置屏需要支持 Windows 亮度控制，外接屏需要支持 DDC/CI。若无法读取外接屏亮度，请先检查显示器菜单中的 DDC/CI 开关。
 
-1. Open **Brightness** and select a display. **Automatic brightness** is off on first launch.
-2. Select **Calibrate** and choose **3, 5 (default) or 10 points**. Set a comfortable backlight for the darkest page, then the brightest. Fine-tune the suggestions for the remaining pages.
-3. Save, check **Brightness limits**, then turn on **Automatic brightness**. For multiple monitors, calibrate each one and enable **Advanced > Multiple displays**. Otherwise, only the selected display adjusts.
+1. 打开「亮度」，选择要调节的显示器。首次启动时，**自动调光默认关闭**。
+2. 点击「开始校准」，选择 **3、5（默认）或 10 点**。先调最暗的画面，再调最亮的画面，接着微调其余页面的建议值。
+3. 保存后检查「亮度范围」，开启「自动调光」。使用多台显示器时，逐屏校准，再打开「高级 > 多屏模式」。否则只调节选中的屏幕。
 
-Closing the window keeps the app running. Click the tray icon to reopen settings or right-click and choose **Quit** to exit.
+关闭窗口后，调光会在后台继续。单击托盘图标可重新打开设置，右键选择「退出」可关闭程序。
 
-## How calibration works
+## 校准如何工作
 
-Say you prefer **20%** backlight for a dark editor and **6%** for a white document. In the default five-point calibration, the middle page starts at **13%**. Each new suggestion uses the nearest confirmed choices on either side. Going back and changing one updates subsequent suggestions.
+假设你看深色代码时喜欢 **20%** 的背光，读白底文档时喜欢 **6%**。在默认的五点校准中，中间页就会从 **13%** 开始。每次确认后，程序都会用下一页两侧最近的已知点估算起始背光。返回修改某个点，后面的建议值也会随之更新。
 
-The [five-point sequence](shared/calibration.json) is **5% → 95% → 50% → 27.5% → 72.5%**. These numbers describe the content, not the backlight. During calibration you can use the full 0% to 100% slider, subject to hardware limits. When the backlight needs to drop, the app confirms the change before showing the bright page.
+[五点校准顺序](shared/calibration.json)为 **5% → 95% → 50% → 27.5% → 72.5%**。这些数字表示画面本身的明暗，背光仍可在 0% 到 100% 之间调节，实际范围取决于显示器。如果需要调低背光，程序会等显示器确认后再切到亮页。
 
-Each display has its own calibration curve. You can adjust the minimum and maximum at any time. Choose **Restore calibration** to return to the calibrated limits.
+保存后，每台显示器都有独立的校准曲线。你可以随时调整最低和最高亮度，点击「恢复校准值」即可还原范围。
 
-## How learning works
+## 偏好学习
 
-**Preferences > Learn my preferences** is on by default. With automatic brightness enabled, a manual adjustment holds for **20 seconds**. The app records your choice only after the display confirms the new level. It combines quick adjustments into one sample. Calibration and changes to brightness limits do not train the model.
+「偏好 > 学习我的偏好」默认开启。自动调光时，手动调整亮度会让当前设置保持 **20 秒**。程序确认显示器已应用新亮度后，才会记录这次选择。连续微调会合并，校准和调整亮度范围不会生成学习样本。
 
-Predictions use your choices on the same display at similar times of day and content levels. When the foreground app has matching history, its preferences contribute 30%. Otherwise, the general prediction applies. You don't need to create app presets.
+程序会参考同一台显示器在相近时段、相似画面下的选择。前台应用有匹配记录时，应用偏好占 30%；没有时沿用通用偏好，无需手动创建应用预设。
 
-In **Preferences**, compare the **Base** and **Prediction** curves for the current time. The horizontal axis runs from dark to bright content. The vertical axis shows the backlight level. The gap between the curves shows how much learning changes the target.
+在「偏好」页可以对比当前时刻的**基础**和**预测**曲线。横轴从暗画面到亮画面，纵轴是显示器背光。曲线之间的差距就是学习结果对亮度的修正。
 
-## Settings
+## 常用设置
 
-| Goal | Setting |
+| 使用场景 | 设置 |
 | --- | --- |
-| Keep brightness steady during playback | Add your player under **Preferences > Pause dimming in**. While it's in the foreground, adjustment and learning pause only on its display. |
-| Account for room lighting | **Advanced > Ambient light** is off by default. Use a Windows light sensor or choose **Dim**, **Normal** or **Bright**. No camera is used. |
-| Dim the screen when you step away | Enable **Advanced > Dim when idle**. The default is a 40% reduction after 5 minutes. Activity resumes normal adjustment. |
-| Change transition speed | Choose **Smooth**, **Balanced** or **Fast** under **Brightness > Response**. |
-| Sample less often | Enable **Advanced > Low power mode**. This reduces screen sampling without slowing the steps in a brightness transition. |
-| Launch in the tray at sign-in | Enable **Advanced > Start with Windows**. |
+| 看视频时保持亮度 | 在「偏好 > 暂停调光的应用」中添加播放器。它位于前台时，仅暂停所在屏幕的调光和学习。 |
+| 适应房间光线 | 「高级 > 环境光」默认关闭。可使用 Windows 光线传感器，或手选「昏暗」「正常」「明亮」。不使用摄像头。 |
+| 离开时调暗 | 开启「高级 > 闲置自动调暗」。默认闲置 5 分钟后调暗 40%，恢复操作后重新计算亮度。 |
+| 改变过渡速度 | 在「亮度 > 调节速度」中选择「平缓」「均衡」或「快速」。 |
+| 减少后台采样 | 开启「高级 > 低功耗模式」。它会减少画面采样，不改变调光过渡的步进频率。 |
+| 登录时运行 | 开启「高级 > 开机自启」，程序会在托盘启动。 |
 
-Choose System, Simplified Chinese or English under **Advanced > Language**. In **About**, select **Check for updates** to check the latest version or **Downloads** to open GitHub Releases.
+在「高级 > 语言」中可选择跟随系统、简体中文或 English。在「关于」页点击「检查更新」查看新版本，点击「下载」打开 GitHub Releases。
 
-## Local data
+## 本地数据
 
-Settings and learned preferences live in `%LOCALAPPDATA%\com.dynamicbrightness.desktop`:
+配置和学习记录保存在 `%LOCALAPPDATA%\com.dynamicbrightness.desktop`：
 
-- `config.json` stores settings, display identifiers and calibration curves.
-- `brightness_profile_v2.json` stores brightness preferences. Apps are identified by EXE name, not by path, window title or URL.
+- `config.json`：设置、显示器标识和校准曲线。
+- `brightness_profile_v2.json`：亮度偏好。应用只记录 EXE 文件名，不记录完整路径、窗口标题或网址。
 
-**Preferences > Reset** clears learned history across all displays and keeps calibration curves. When upgrading, if neither file exists in the data directory, the app looks for files with the same names beside the EXE and imports them without modifying the originals.
+「偏好 > 重置」会清空所有显示器的学习记录，保留校准曲线。升级旧版时，如果上述两个文件都不存在，程序会尝试从 EXE 所在目录导入同名文件，原文件保持不变。
 
-<a name="support"></a>
+## 开发文档
 
-[Buy Me a Coffee](https://buymeacoffee.com/kyanzhu)
+[2.0.0 · Rust 构建说明](rust/README.md) · [重构记录与验收计划](https://github.com/KyanZhu/DynamicBrightness/blob/v1.1.1/docs/refactor-plan.zh-CN.md) · [待办与环境测光调研](docs/roadmap.zh-CN.md)
 
-## License
+## 许可证
 
-This project is released under the `MIT License`.
+[MIT License](LICENSE)
 
-See [LICENSE](LICENSE).
+---
+
+<p align="center">
+  <a id="support" href="https://buymeacoffee.com/kyanzhu">Buy Me a Coffee</a>
+</p>
